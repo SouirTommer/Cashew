@@ -32,6 +32,12 @@ import 'package:notification_listener_service/notification_listener_service.dart
 
 import 'addButton.dart';
 
+// TODO: verify against a real Octopus notification.
+const String octopusPackageName = "com.octopuscards.nfc_reader";
+const String payMePackageName = "com.hsbc.payme"; // TODO: verify against a real PayMe notification
+
+final Set<String> _recentNotificationKeys = {};
+
 StreamSubscription<ServiceNotificationEvent>? notificationListenerSubscription;
 List<String> recentCapturedNotifications = [];
 
@@ -57,10 +63,33 @@ Future<bool> requestReadNotificationPermission() async {
 }
 
 onNotification(ServiceNotificationEvent event) async {
+  if (event.hasRemoved == true) return;
+
+  DateTime currentTime = DateTime.now();
+  DateTime minuteBucket = DateTime(
+    currentTime.year,
+    currentTime.month,
+    currentTime.day,
+    currentTime.hour,
+    currentTime.minute,
+  );
+  String notificationKey = [
+    event.packageName.toString(),
+    event.title.toString(),
+    event.content.toString(),
+    minuteBucket.toIso8601String(),
+  ].join("|");
+
+  if (_recentNotificationKeys.contains(notificationKey)) return;
+  _recentNotificationKeys.add(notificationKey);
+  if (_recentNotificationKeys.length > 200) {
+    _recentNotificationKeys.clear();
+  }
+
   String messageString = getNotificationMessage(event);
   recentCapturedNotifications.insert(0, messageString);
   recentCapturedNotifications.take(50);
-  queueTransactionFromMessage(messageString);
+  queueTransactionFromMessage(messageString, fromNotification: true);
 }
 
 class InitializeNotificationService extends StatefulWidget {
@@ -89,7 +118,9 @@ class _InitializeNotificationServiceState
 }
 
 Future queueTransactionFromMessage(String messageString,
-    {bool willPushRoute = true, DateTime? dateTime}) async {
+    {bool willPushRoute = true,
+    DateTime? dateTime,
+    bool fromNotification = false}) async {
   String? title;
   double? amountDouble;
   List<ScannerTemplate> scannerTemplates =
@@ -131,6 +162,110 @@ Future queueTransactionFromMessage(String messageString,
   TransactionWallet? wallet = templateFound.walletFk == "-1"
       ? null
       : await database.getWalletInstanceOrNull(templateFound.walletFk);
+
+  if (fromNotification) {
+    const String packageNamePrefix = "Package name: ";
+    String packageName = "";
+    if (messageString.startsWith(packageNamePrefix)) {
+      int packageNameEnd =
+          messageString.indexOf("\n", packageNamePrefix.length);
+      packageName = messageString.substring(
+        packageNamePrefix.length,
+        packageNameEnd == -1 ? messageString.length : packageNameEnd,
+      );
+    }
+
+    DateTime now = dateTime ?? DateTime.now();
+    int minutes = now.hour * 60 + now.minute;
+    bool inLunchWindow = minutes >= 720 && minutes < 870;
+
+    if (packageName == payMePackageName && !inLunchWindow) {
+      return false;
+    }
+
+    String mealName;
+    if (minutes >= 1320 || minutes < 120) {
+      mealName = "宵夜";
+    } else if (minutes < 720) {
+      mealName = "早餐";
+    } else if (minutes < 870) {
+      mealName = "午餐";
+    } else if (minutes >= 1080 && minutes < 1320) {
+      mealName = "晚餐";
+    } else {
+      mealName = "小食";
+    }
+
+    TransactionCategory? mainFood = await database.getRelatingCategory(
+      "飲食",
+      onlySubCategories: false,
+    );
+    bool isFoodCategory = category != null &&
+        (category.name == "飲食" ||
+            (mainFood != null &&
+                (category.categoryPk == mainFood.categoryPk ||
+                    category.mainCategoryPk == mainFood.categoryPk)));
+    bool mealRulesApply = isFoodCategory ||
+        (packageName == octopusPackageName && inLunchWindow) ||
+        (packageName == payMePackageName && inLunchWindow);
+
+    TransactionCategory? main = category;
+    TransactionCategory? sub;
+    if (mealRulesApply && mainFood != null) {
+      sub = await database.getRelatingCategory(
+        mealName,
+        onlySubCategories: true,
+        mainCategoryPkMustBe: mainFood.categoryPk,
+      );
+      if (sub != null) {
+        main = mainFood;
+      }
+    }
+
+    if (sub?.name == "午餐" || sub?.name == "晚餐" || (mealRulesApply && (mealName == "午餐" || mealName == "晚餐"))) {
+      pushRoute(
+        null,
+        AddTransactionPage(
+          useCategorySelectedIncome: true,
+          routesToPopAfterDelete: RoutesToPopAfterDelete.None,
+          selectedAmount: null,
+          selectedTitle: title,
+          selectedCategory: main,
+          selectedSubCategory: sub,
+          startInitialAddTransactionSequence: false,
+          selectedWallet: wallet,
+          selectedDate: now,
+        ),
+      );
+    } else if (main == null) {
+      pushRoute(
+        null,
+        AddTransactionPage(
+          useCategorySelectedIncome: true,
+          routesToPopAfterDelete: RoutesToPopAfterDelete.None,
+          selectedAmount: amountDouble,
+          selectedTitle: title,
+          selectedCategory: main,
+          startInitialAddTransactionSequence: false,
+          selectedWallet: wallet,
+          selectedDate: now,
+        ),
+      );
+    } else {
+      String signedAmount = main.income == true
+          ? amountDouble.toString()
+          : (-amountDouble).toString();
+      processAddTransactionFromParams(navigatorKey.currentContext!, {
+        "title": title,
+        "categoryPk": main.categoryPk,
+        "subcategoryPk": sub?.categoryPk,
+        "walletPk": wallet?.walletPk,
+        "amount": signedAmount,
+        "date": now.toString(),
+      });
+    }
+    return;
+  }
 
   if (willPushRoute) {
     pushRoute(
