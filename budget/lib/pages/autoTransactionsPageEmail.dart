@@ -1,4 +1,5 @@
 // Fork note (SouirTommer/Cashew): personal notification rule layer lives in this file.
+// Build: Flutter 3.19.6 (see .github/workflows/build-apk.yml).
 import 'dart:async';
 import 'dart:convert';
 import 'package:budget/colors.dart';
