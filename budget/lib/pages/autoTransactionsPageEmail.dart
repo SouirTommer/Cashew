@@ -1,3 +1,4 @@
+// Fork note (SouirTommer/Cashew): personal notification rule layer lives in this file.
 import 'dart:async';
 import 'dart:convert';
 import 'package:budget/colors.dart';
