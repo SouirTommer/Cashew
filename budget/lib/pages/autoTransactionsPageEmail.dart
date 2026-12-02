@@ -90,7 +90,10 @@ onNotification(ServiceNotificationEvent event) async {
 
   String messageString = getNotificationMessage(event);
   recentCapturedNotifications.insert(0, messageString);
-  recentCapturedNotifications.take(50);
+  if (recentCapturedNotifications.length > 50) {
+    recentCapturedNotifications.removeRange(
+        50, recentCapturedNotifications.length);
+  }
   queueTransactionFromMessage(messageString, fromNotification: true);
 }
 
@@ -131,16 +134,20 @@ Future queueTransactionFromMessage(String messageString,
 
   for (ScannerTemplate scannerTemplate in scannerTemplates) {
     if (messageString.contains(scannerTemplate.contains)) {
-      templateFound = scannerTemplate;
-      title = getTransactionTitleFromEmail(
+      String? extractedTitle = getTransactionTitleFromEmail(
           messageString,
           scannerTemplate.titleTransactionBefore,
           scannerTemplate.titleTransactionAfter);
-      amountDouble = getTransactionAmountFromEmail(
+      double? extractedAmount = getTransactionAmountFromEmail(
           messageString,
           scannerTemplate.amountTransactionBefore,
           scannerTemplate.amountTransactionAfter);
-      break;
+      if (extractedTitle != null && extractedAmount != null) {
+        templateFound = scannerTemplate;
+        title = extractedTitle;
+        amountDouble = extractedAmount;
+        break;
+      }
     }
   }
 
@@ -750,14 +757,18 @@ String? getTransactionTitleFromEmail(String messageString,
     String titleTransactionBefore, String titleTransactionAfter) {
   String? title;
   try {
-    int startIndex = messageString.indexOf(titleTransactionBefore) +
-        titleTransactionBefore.length;
+    int beforeIndex = messageString.indexOf(titleTransactionBefore);
+    if (beforeIndex == -1) return null;
+    int startIndex = beforeIndex + titleTransactionBefore.length;
     int endIndex = messageString.indexOf(titleTransactionAfter, startIndex);
+    if (endIndex == -1 || endIndex <= startIndex) return null;
     title = messageString.substring(startIndex, endIndex);
     title = title.replaceAll("\n", "");
     title = title.toLowerCase();
     title = title.capitalizeFirst;
-  } catch (e) {}
+  } catch (e) {
+    return null;
+  }
   return title;
 }
 
@@ -765,12 +776,20 @@ double? getTransactionAmountFromEmail(String messageString,
     String amountTransactionBefore, String amountTransactionAfter) {
   double? amountDouble;
   try {
-    int startIndex = messageString.indexOf(amountTransactionBefore) +
-        amountTransactionBefore.length;
+    int beforeIndex = messageString.indexOf(amountTransactionBefore);
+    if (beforeIndex == -1) return null;
+    int startIndex = beforeIndex + amountTransactionBefore.length;
     int endIndex = messageString.indexOf(amountTransactionAfter, startIndex);
+    if (endIndex == -1 || endIndex <= startIndex) return null;
     String amountString = messageString.substring(startIndex, endIndex);
-    amountDouble = double.parse(amountString.replaceAll(RegExp('[^0-9.]'), ''));
-  } catch (e) {}
+    RegExpMatch? amountMatch =
+        RegExp(r'[0-9][0-9,]*(\.[0-9]+)?').firstMatch(amountString);
+    if (amountMatch == null) return null;
+    String amountToken = amountMatch.group(0)!;
+    amountDouble = double.parse(amountToken.replaceAll(',', ''));
+  } catch (e) {
+    return null;
+  }
   return amountDouble;
 }
 
